@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonElement
  * An image generation tool call performed by the model.
  *
  * @property id The unique ID of the image generation call.
- * @property status The status of the image generation call.
+ * @property status The status of the image generation call, or `null` when not reported.
  * @property result The generated image encoded in base64. `null` while generating.
  * @property error Details of a moderation failure, when available.
  * @property size The image dimensions as a `WIDTHxHEIGHT` string, e.g. `1024x1024`.
@@ -20,7 +20,7 @@ import kotlinx.serialization.json.JsonElement
 @SerialName("image_generation_call")
 data class OpenAIResponsesImageGenerationCall(
     val id: String,
-    val status: OpenAIImageGenerationStatus,
+    val status: OpenAIImageGenerationStatus? = null,
     val result: String? = null,
     val error: JsonElement? = null,
     val size: String? = null,

@@ -8,8 +8,8 @@ import kotlinx.serialization.Serializable
 @SerialName("file_search_call")
 data class OpenAIResponsesFileSearchCall(
     val id: String,
-    val queries: List<String>,
-    val status: OpenAIFileSearchStatus,
+    val queries: List<String> = emptyList(),
+    val status: OpenAIFileSearchStatus? = null,
     val results: List<String> = emptyList()
 ) : OpenAIResponseInputItem, OpenAIResponseOutputItem {
     override val printableContent: String

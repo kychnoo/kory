@@ -71,6 +71,7 @@ data class OpenAIResponsesRequest(
     val promptCacheKey: String? = null,
     val tools: List<OpenAIResponsesTool<*>> = emptyList(),
     val toolExecutionConfig: ToolExecutionConfig = ToolExecutionConfig(),
+    private val stream: Boolean = false
 ) : DtoMapper<OpenAIResponsesRequestDto> {
     override fun toDto(): OpenAIResponsesRequestDto {
         return OpenAIResponsesRequestDto(
@@ -95,6 +96,7 @@ data class OpenAIResponsesRequest(
             safetyIdentifier = safetyIdentifier,
             promptCacheKey = promptCacheKey,
             tools = tools.map { it.toDto() },
+            stream = stream
         )
     }
 

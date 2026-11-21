@@ -13,7 +13,7 @@ data class OpenAIResponsesOutputMessage(
     val id: String,
     val content: List<OpenAIResponseOutputContent.OutputMessageContent>,
     val role: Role = Role.Assistant,
-    val status: OpenAIStatus,
+    val status: OpenAIStatus? = null,
     val phase: OpenAIPhase? = null,
 ) : OpenAIResponseOutputItem, OpenAIResponseInputItem {
     override val printableContent: String

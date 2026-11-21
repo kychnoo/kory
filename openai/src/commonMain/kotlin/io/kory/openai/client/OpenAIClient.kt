@@ -18,7 +18,6 @@ import io.kory.core.dsl.files.UploadFileRequestBuilder
 import io.kory.core.dsl.files.UploadFilesRequestBuilder
 import io.kory.core.dsl.files.uploadFileRequest
 import io.kory.core.dsl.files.uploadFilesRequest
-import io.kory.core.dsl.tool.ToolsBuilder
 import io.kory.core.exception.files.FileToDeleteNotSelectedException
 import io.kory.core.exception.files.upload.FileToUploadNotSelectedException
 import io.kory.core.exception.tools.ToolExecutionException
@@ -37,7 +36,6 @@ import io.kory.core.message.Message
 import io.kory.core.message.Role
 import io.kory.core.message.content.Content
 import io.kory.core.model.Model
-import io.kory.core.tool.ChatTool
 import io.kory.core.tool.KoryTool
 import io.kory.core.tool.capable.ToolCapable
 import io.kory.ktor.KoryHttpClient
@@ -75,6 +73,7 @@ import io.kory.openai.responses.dsl.openAIResponsesRequest
 import io.kory.openai.responses.dto.OpenAIResponsesDeleteResponse
 import io.kory.openai.responses.data.OpenAIResponsesRequest
 import io.kory.openai.responses.dto.OpenAIResponsesResponse
+import io.kory.openai.responses.dto.streaming.OpenAIResponseStreamEvent
 import io.kory.openai.responses.extension.toOpenAIResponseException
 import io.kory.openai.responses.io.items.OpenAIResponsesFunctionCall
 import io.kory.openai.responses.io.items.function.OpenAIFunctionCallOutputOutput
@@ -320,10 +319,6 @@ class OpenAIClient(
         }
     }
 
-    suspend fun chatResponses(model: String, input: String): OpenAIResponsesResponse = chatResponses(model) {
-        inputText(input)
-    }
-
     /**
      * @sample io.kory.openai.samples.client.chatResponsesRequestCreation
      * @sample io.kory.openai.samples.client.chatResponsesFileRequestCreation
@@ -331,6 +326,41 @@ class OpenAIClient(
      */
     suspend fun chatResponses(model: String, block: OpenAIResponsesRequestBuilder.() -> Unit): OpenAIResponsesResponse =
         chatResponses(openAIResponsesRequest(model, block))
+
+    suspend fun chatResponses(model: String, input: String): OpenAIResponsesResponse = chatResponses(model) {
+        inputText(input)
+    }
+
+     fun chatResponsesStream(request: OpenAIResponsesRequest): Flow<OpenAIResponseStreamEvent> = flow {
+        val streamRequest = request.copy(stream = true)
+
+        val lineFlow = client.streamPost(
+            "responses",
+            json.encodeToString(streamRequest.toDto())
+        )
+
+        lineFlow.collect { line ->
+            if (line.isBlank() || !line.startsWith("data:")) {
+                return@collect
+            }
+
+            val data = line
+                .removePrefix("data: ")
+                .trim()
+
+            if (data == "[DONE]") {
+                return@collect
+            }
+
+            val sEvent = json.decodeFromString<OpenAIResponseStreamEvent>(data)
+            emit(sEvent)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    fun chatResponsesStream(
+        model: String,
+        block: OpenAIResponsesRequestBuilder.() -> Unit
+    ): Flow<OpenAIResponseStreamEvent> = chatResponsesStream(openAIResponsesRequest(model, block))
 
     suspend fun retrieveResponse(
         responseId: String,

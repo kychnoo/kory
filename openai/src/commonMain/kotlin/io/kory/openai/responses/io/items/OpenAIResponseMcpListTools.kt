@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 data class OpenAIResponseMcpListTools(
     val id: String,
     @SerialName("server_label") val serverLabel: String,
-    val tools: List<OpenAIResponsesMcpToolDefinition>,
+    val tools: List<OpenAIResponsesMcpToolDefinition> = emptyList(),
     val error: String? = null,
 ) : OpenAIResponseInputItem, OpenAIResponseOutputItem {
     override val printableContent: String

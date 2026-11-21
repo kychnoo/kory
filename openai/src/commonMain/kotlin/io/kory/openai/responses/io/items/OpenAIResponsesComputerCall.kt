@@ -11,7 +11,7 @@ import kotlinx.serialization.Serializable
 data class OpenAIResponsesComputerCall(
     val id: String,
     @SerialName("call_id") val callId: String,
-    @SerialName("pending_safety_checks") val pendingSafetyChecks: List<OpenAIResponsesPendingSafetyCheck>,
+    @SerialName("pending_safety_checks") val pendingSafetyChecks: List<OpenAIResponsesPendingSafetyCheck> = emptyList(),
     val status: OpenAIStatus? = null,
     val action: OpenAIResponsesComputerAction? = null,
     val actions: List<OpenAIResponsesComputerAction> = emptyList(),

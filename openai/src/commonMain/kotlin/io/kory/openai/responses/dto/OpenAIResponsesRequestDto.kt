@@ -34,4 +34,5 @@ data class OpenAIResponsesRequestDto(
     @SerialName("safety_identifier") val safetyIdentifier: String? = null,
     @SerialName("prompt_cache_key") val promptCacheKey: String? = null,
     val tools: List<OpenAIResponsesToolDto> = emptyList(),
+    private val stream: Boolean = false
 )
