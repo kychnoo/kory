@@ -76,6 +76,7 @@ import io.kory.openai.responses.dto.OpenAIResponsesResponse
 import io.kory.openai.responses.dto.streaming.OpenAIResponseStreamEvent
 import io.kory.openai.responses.extension.toOpenAIResponseException
 import io.kory.openai.responses.io.items.OpenAIResponsesFunctionCall
+import io.kory.openai.responses.io.items.OpenAIResponsesFunctionCallOutput
 import io.kory.openai.responses.io.items.function.OpenAIFunctionCallOutputOutput
 import io.kory.openai.responses.io.tool.OpenAIFunctionTool
 import io.kory.openai.responses.model.OpenAIResponseStatus
@@ -243,48 +244,9 @@ class OpenAIClient(
             }
 
             if (request.toolExecutionConfig.autoExecute) {
-                val semaphore = Semaphore(request.toolExecutionConfig.maxConcurrency)
-                val toolMap = request.tools.filterIsInstance<OpenAIFunctionTool<*, *>>().associateBy { it.name }
-
-                val calls = response.output.filterIsInstance<OpenAIResponsesFunctionCall>()
-                if (calls.isNotEmpty()) {
+                val results = executeResponsesTools(request, response)
+                if (results.isNotEmpty()) {
                     val newRequest = request.addItems(response)
-                    val results = coroutineScope {
-                        calls.map { call ->
-                            async(request.toolExecutionConfig.executionDispatcher) {
-                                semaphore.withPermit {
-                                    runCatchingCancelable {
-                                        val tool = toolMap[call.name] ?: throw ToolExecutionException(
-                                            toolName = call.name,
-                                            argumentsJson = call.arguments,
-                                            message = "Tool '${call.name}' is not registered.",
-                                        )
-
-                                        request.toolExecutionConfig.onToolCall?.onToolCall(call.name)
-
-                                        val result = tool.executeRaw(call.arguments)
-                                        call.toFunctionCallOutput(
-                                            OpenAIFunctionCallOutputOutput.StringOutput(result)
-                                        )
-                                    }.getOrElse { th ->
-                                        if (request.toolExecutionConfig.returnErrorsToAI) {
-                                            call.toFunctionCallOutput(
-                                                OpenAIFunctionCallOutputOutput.StringOutput("Error executing tool ${call.name}: ${th.message ?: th::class.simpleName ?: "unknown error"}")
-                                            )
-                                        } else {
-                                            throw ToolExecutionException(
-                                                toolName = call.name,
-                                                argumentsJson = call.arguments,
-                                                message = "Error executing tool ${call.name}: ${th.message ?: th::class.simpleName ?: "unknown error"}",
-                                                cause = th
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }.awaitAll()
-
                     response = chatResponses(newRequest.addInputItems(results))
                 }
             }
@@ -298,24 +260,17 @@ class OpenAIClient(
                         onCanceled?.invoke(response)
                     }
                 }
-                throw th
-            }
+            } else if (th is KoryHttpException.HttpStatus) {
+                if (th.body.isEmpty()) throw th
+                val apiError = runCatching {
+                    th.decodeFromJson<OpenAIResponsesResponse>().error
+                }.getOrNull()
 
-            throw when (th) {
-                is KoryHttpException.HttpStatus -> {
-                    if (th.body.isEmpty()) throw th
-                    val apiError = runCatching {
-                        th.decodeFromJson<OpenAIResponsesResponse>().error
-                    }.getOrNull()
-
-                    if (apiError != null) {
-                        throw apiError.toOpenAIResponseException(th.status)
-                    }
-                    throw th
+                if (apiError != null) {
+                    throw apiError.toOpenAIResponseException(th.status)
                 }
-
-                else -> th
             }
+            throw th
         }
     }
 
@@ -331,36 +286,104 @@ class OpenAIClient(
         inputText(input)
     }
 
-     fun chatResponsesStream(request: OpenAIResponsesRequest): Flow<OpenAIResponseStreamEvent> = flow {
-        val streamRequest = request.copy(stream = true)
 
-        val lineFlow = client.streamPost(
-            "responses",
-            json.encodeToString(streamRequest.toDto())
-        )
+    fun chatResponsesStream(
+        request: OpenAIResponsesRequest,
+    ): Flow<OpenAIResponseStreamEvent> = flow {
+        var responseId = ""
 
-        lineFlow.collect { line ->
-            if (line.isBlank() || !line.startsWith("data:")) {
-                return@collect
+        try {
+            val streamRequest = request.copy(stream = true)
+
+            val lineFlow = client.streamPost(
+                "responses",
+                json.encodeToString(streamRequest.toDto())
+            )
+
+            lineFlow.collect { line ->
+                if (line.isBlank() || !line.startsWith("data:")) {
+                    return@collect
+                }
+
+                val data = line
+                    .removePrefix("data: ")
+                    .trim()
+
+                if (data == "[DONE]") {
+                    return@collect
+                }
+
+                val sEvent = json.decodeFromString<OpenAIResponseStreamEvent>(data)
+
+                if (sEvent is OpenAIResponseStreamEvent.Created) {
+                    responseId = sEvent.response.id
+                }
+
+                emit(sEvent)
+            }
+        } catch (th: CancellationException) {
+            if (request.background && responseId.isNotBlank()) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        cancelResponsesResponse(responseId)
+                    }
+                }
             }
 
-            val data = line
-                .removePrefix("data: ")
-                .trim()
-
-            if (data == "[DONE]") {
-                return@collect
-            }
-
-            val sEvent = json.decodeFromString<OpenAIResponseStreamEvent>(data)
-            emit(sEvent)
+            throw th
         }
     }.flowOn(Dispatchers.IO)
+
 
     fun chatResponsesStream(
         model: String,
         block: OpenAIResponsesRequestBuilder.() -> Unit
     ): Flow<OpenAIResponseStreamEvent> = chatResponsesStream(openAIResponsesRequest(model, block))
+
+    private suspend fun executeResponsesTools(
+        request: OpenAIResponsesRequest,
+        response: OpenAIResponsesResponse,
+    ): List<OpenAIResponsesFunctionCallOutput>{
+        val semaphore = Semaphore(request.toolExecutionConfig.maxConcurrency.coerceAtLeast(1))
+        val toolMap = request.tools.filterIsInstance<OpenAIFunctionTool<*, *>>().associateBy { it.name }
+
+        val calls = response.output.filterIsInstance<OpenAIResponsesFunctionCall>().ifEmpty { return emptyList() }
+        return coroutineScope {
+            calls.map { call ->
+                async(request.toolExecutionConfig.executionDispatcher) {
+                    semaphore.withPermit {
+                        runCatchingCancelable {
+                            val tool = toolMap[call.name] ?: throw ToolExecutionException(
+                                toolName = call.name,
+                                argumentsJson = call.arguments,
+                                message = "Tool '${call.name}' is not registered.",
+                            )
+
+                            request.toolExecutionConfig.onToolCall?.onToolCall(call.name)
+
+                            val result = tool.executeRaw(call.arguments)
+                            call.toFunctionCallOutput(
+                                OpenAIFunctionCallOutputOutput.StringOutput(result)
+                            )
+                        }.getOrElse { th ->
+                            if (request.toolExecutionConfig.returnErrorsToAI) {
+                                call.toFunctionCallOutput(
+                                    OpenAIFunctionCallOutputOutput.StringOutput("Error executing tool ${call.name}: ${th.message ?: th::class.simpleName ?: "unknown error"}")
+                                )
+                            } else {
+                                throw ToolExecutionException(
+                                    toolName = call.name,
+                                    argumentsJson = call.arguments,
+                                    message = "Error executing tool ${call.name}: ${th.message ?: th::class.simpleName ?: "unknown error"}",
+                                    cause = th
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+    }
 
     suspend fun retrieveResponse(
         responseId: String,
