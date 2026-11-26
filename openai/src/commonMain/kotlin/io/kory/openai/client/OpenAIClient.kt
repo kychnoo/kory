@@ -306,7 +306,7 @@ class OpenAIClient(
                 }
 
                 val data = line
-                    .removePrefix("data: ")
+                    .removePrefix("data:")
                     .trim()
 
                 if (data == "[DONE]") {
@@ -315,11 +315,25 @@ class OpenAIClient(
 
                 val sEvent = json.decodeFromString<OpenAIResponseStreamEvent>(data)
 
-                if (sEvent is OpenAIResponseStreamEvent.Created) {
-                    responseId = sEvent.response.id
+                responseId = when (sEvent) {
+                    is OpenAIResponseStreamEvent.Created -> sEvent.response.id
+                    is OpenAIResponseStreamEvent.Completed, OpenAIResponseStreamEvent.Failed, OpenAIResponseStreamEvent.Incomplete -> ""
+                    else -> responseId
                 }
 
                 emit(sEvent)
+
+                if (sEvent is OpenAIResponseStreamEvent.Completed) {
+                    val response = sEvent.response
+
+                    if (request.toolExecutionConfig.autoExecute) {
+                        val results = executeResponsesTools(request, response)
+                        if (results.isNotEmpty()) {
+                            val newRequest = request.addItems(response)
+                            emitAll(chatResponsesStream(newRequest.addInputItems(results)))
+                        }
+                    }
+                }
             }
         } catch (th: CancellationException) {
             if (request.background && responseId.isNotBlank()) {
@@ -344,10 +358,11 @@ class OpenAIClient(
         request: OpenAIResponsesRequest,
         response: OpenAIResponsesResponse,
     ): List<OpenAIResponsesFunctionCallOutput>{
+        val calls = response.output.filterIsInstance<OpenAIResponsesFunctionCall>().ifEmpty { return emptyList() }
+
         val semaphore = Semaphore(request.toolExecutionConfig.maxConcurrency.coerceAtLeast(1))
         val toolMap = request.tools.filterIsInstance<OpenAIFunctionTool<*, *>>().associateBy { it.name }
 
-        val calls = response.output.filterIsInstance<OpenAIResponsesFunctionCall>().ifEmpty { return emptyList() }
         return coroutineScope {
             calls.map { call ->
                 async(request.toolExecutionConfig.executionDispatcher) {
